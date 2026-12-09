@@ -11,6 +11,27 @@ A program (Node 22, standard library only) that reads the sealed DefiLlama snaps
 radar of protocols that record no token yet: what a launch would be worth, and the
 concrete steps to farm each one.
 
+## Dashboard preview
+
+![Token Launch Radar — board](screenshots/1-board.png)
+
+The static dashboard (no network, no external assets) opens with a hero strip —
+226 ranked protocols, watchlist coverage 40/40, median implied value $3.8M and
+the top entry (Steakhouse Financial, $1.25B) — then a Top-10 chart, a tier /
+category composition panel, the full filterable board, and a per-protocol detail
+drawer with the model breakdown, factor bars, risk flags and the farm plan as a
+timeline. Detail and filtered views: `screenshots/2-detail.png`,
+`screenshots/3-filtered.png`.
+
+| Factor | What it is | Range / clamp |
+| --- | --- | --- |
+| TVL | Protocol TVL in the sealed snapshot | — |
+| Peer multiple | Median `mcap / TVL` of launched protocols in the same category, shrunk toward the global median (0.246x, pseudo-count 8) | 0.03x – 1.5x |
+| Momentum | Own 7-day TVL change, weight 0.5 | change clamped to −60% … +120% |
+| Readiness | Age × chain breadth × comp confidence | age factor 0.6 – 1.0 over 3 years |
+
+`implied = TVL × peer multiple × momentum × readiness`
+
 ## Run
 
 ```
