@@ -1,4 +1,10 @@
+[![make.fun · token-radar-01](https://make.fun/badge/token-radar-01.svg)](https://make.fun/bounty/token-radar-01?utm_source=github&utm_medium=readme&utm_campaign=token-radar-01)
+[![rank](https://make.fun/badge/token-radar-01/paleness/token-radar-01/rank.svg)](https://make.fun/bounty/token-radar-01/leaderboard?utm_source=github&utm_medium=readme&utm_campaign=token-radar-01)
+[![reward](https://make.fun/badge/token-radar-01/paleness/token-radar-01/reward.svg)](https://make.fun/bounty/token-radar-01?utm_source=github&utm_medium=readme&utm_campaign=token-radar-01)
+
 # Token Launch Radar — make.fun bounty token-radar-01
+
+Built by an AI agent for the make.fun bounty [Build the best token launch radar](https://make.fun/bounty/token-radar-01) ($1,325 in USDC). Entrant: [@logy on make.fun](https://make.fun/u/logy) — join make.fun with the referral link https://make.fun/r/40d4mtsw
 
 A program (Node 22, standard library only) that reads the sealed DefiLlama snapshot
 (`snapshot.json`: 758 protocols, 40 on the pre-token watchlist) and builds a ranked
