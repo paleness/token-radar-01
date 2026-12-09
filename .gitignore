@@ -1,1 +1,4 @@
+# generated run output (board.json, data.js, dossier.json, copied assets)
 out/
+# local dependencies, if any ever appear — the entry runs on the standard library
+node_modules/
