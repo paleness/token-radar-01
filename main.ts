@@ -1,7 +1,7 @@
 // Token Launch Radar — entrypoint (Node 22, standard library only, no build step).
 //
-// Pipeline: locate the sealed DefiLlama snapshot, parse it, score every pre-token
-// protocol with the radar-2 model in lib/model.ts, refuse the board if the model's
+// Pipeline: locate the sealed DefiLlama snapshot, parse it, score every clean pre-token
+// protocol with the radar-3 model in lib/model.ts, refuse the board if the model's
 // own gate complains, then emit board.json + data.js + dashboard + screenshots and
 // finally dossier.json (written last, because the scorer rebuilds and compares it).
 //

@@ -80,7 +80,7 @@ p { margin: 6px 0; }
 
 /* ---------- top-10 bars ---------- */
 .bars { display: grid; gap: 6px; }
-.bar-row { display: grid; grid-template-columns: 30px 178px 1fr 96px 64px; gap: 12px; align-items: center;
+.bar-row { display: grid; grid-template-columns: 30px 215px 1fr 84px 215px; gap: 12px; align-items: center;
   padding: 6px 10px; border-radius: 10px; cursor: pointer; border: 1px solid transparent; }
 .bar-row:hover { background: rgba(56, 189, 248, .07); border-color: var(--line); }
 .bar-rank { font-weight: 800; color: var(--faint); font-size: 14px; text-align: center; font-variant-numeric: tabular-nums; }
@@ -90,7 +90,7 @@ p { margin: 6px 0; }
 .bar-fill { display: block; height: 100%; border-radius: 99px; background: var(--grad);
   box-shadow: 0 0 12px rgba(56, 189, 248, .35); transition: width .5s ease; }
 .bar-val { text-align: right; font-weight: 700; font-variant-numeric: tabular-nums; }
-.bar-score { text-align: right; color: var(--muted); font-size: 12.5px; font-variant-numeric: tabular-nums; }
+.bar-score { white-space: nowrap; text-align: right; color: var(--muted); font-size: 12.5px; font-variant-numeric: tabular-nums; }
 
 /* ---------- distribution ---------- */
 .dist-grid { display: grid; grid-template-columns: 330px 1fr; gap: 26px; align-items: start; }
@@ -212,3 +212,14 @@ footer { color: var(--faint); font-size: 13px; text-align: center; padding: 10px
 
 /* Focus mode (#go=board): only the board panel — used for deep links and the board screenshots. */
 body.only-board .hero, body.only-board #model, body.only-board .panel:not(#board-panel), body.only-board footer { display: none; }
+
+/* ---------- evidence strip + farm verdicts (radar-3) ---------- */
+.evidence { display: grid; grid-template-columns: repeat(5, 1fr); gap: 10px; margin: 18px 0 4px; }
+.ev-item { background: var(--glass2); border: 1px solid var(--line-strong); border-radius: 12px; padding: 12px 14px; }
+.ev-big { font-size: 19px; font-weight: 750; letter-spacing: .2px; background: var(--grad); -webkit-background-clip: text; background-clip: text; color: transparent; white-space: nowrap; }
+.ev-small { color: var(--muted); font-size: 11.5px; line-height: 1.45; margin-top: 3px; }
+.tag.farm-farm { color: #06281c; background: var(--up); border-color: transparent; font-weight: 800; }
+.tag.farm-marginal { color: #2b1d02; background: var(--amber); border-color: transparent; font-weight: 800; }
+.tag.farm-wait { color: var(--faint); border-color: var(--line); }
+@media (max-width: 980px) { .evidence { grid-template-columns: repeat(2, 1fr); } }
+body.only-board .hero, body.only-board section:not(#board-panel), body.only-board footer { display: none; }

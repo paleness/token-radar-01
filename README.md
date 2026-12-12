@@ -15,73 +15,46 @@ concrete steps to farm each one.
 
 ![Token Launch Radar — board](screenshots/1-board.png)
 
-The static dashboard (no network, no external assets) opens with a hero strip —
-226 ranked protocols, watchlist coverage 40/40, median implied value $3.8M and
-the top entry (Steakhouse Financial, $1.25B) — then a Top-10 chart, a tier /
-category composition panel, the full filterable board, and a per-protocol detail
-drawer with the model breakdown, factor bars, risk flags and the farm plan as a
-timeline. Detail and filtered views: `screenshots/2-detail.png`,
-`screenshots/3-filtered.png`.
+Model **radar-3**. Every one of the snapshot's 758 protocols is accounted for in
+four lanes — watchlist (40, ranked), early pre-token (158, ranked), live token
+(416, the comparables, never ranked) and set aside as wrapped / staked /
+bridged / versioned / exchange products (144). The board ranks the 198 pre-token
+protocols by **expected launch value = gross implied value × launch odds**.
 
-| Factor | What it is | Range / clamp |
-| --- | --- | --- |
-| TVL | Protocol TVL in the sealed snapshot | — |
-| Peer multiple | Median `mcap / TVL` of launched protocols in the same category, shrunk toward the global median (0.246x, pseudo-count 8) | 0.03x – 1.5x |
-| Momentum | Own 7-day TVL change, weight 0.5 | change clamped to −60% … +120% |
-| Readiness | Age × chain breadth × comp confidence | age factor 0.6 – 1.0 over 3 years |
+- **Gross value**: log-log regression fitted at run time on the snapshot's 119
+  launched, non-exchange peers — `log10(mcap) = 3.3823 + 0.4721·log10(TVL) +
+  category effect` (category effects shrunk by a pseudo-count of 8), times a
+  momentum factor (7d TVL change clamped to −60%…+120%, weight 0.25). The
+  elasticity below 1 is what a flat multiple misses: the market pays a smaller
+  multiple of TVL for larger protocols.
+- **Held-out validation** (leave-one-out over the 119 peers, each predicted by a
+  model fitted without it): median |log10 error| **0.538** vs **0.696** for the
+  starter's flat 0.25×, 33.6% predicted within 2× of recorded market cap vs
+  30.3%, Spearman 0.372 vs 0.413. All four numbers are published on the
+  dashboard, including the one the baseline wins.
+- **Launch odds**: logistic regression for "records a token" over 624
+  non-exchange, non-versioned protocols (log TVL, age, chain breadth, 7d change,
+  category token rate). Deterministic 5-fold CV: **AUC 0.725**, Brier 0.210 vs
+  0.249 for the base rate. A propensity, not a launch-date prediction.
+- **Farm verdict**: each plan is priced as a scenario — 8% of gross value
+  airdropped, split equally over 20,000 qualifying wallets, weighted by launch
+  odds, minus gas and 5%/yr on the locked capital, per active hour. Net
+  ≥ $20/h is FARM (7 rows), ≥ $5/h MARGINAL (17), below that WAIT (174).
 
-`implied = TVL × peer multiple × momentum × readiness`
+The static dashboard (no network, no external assets) opens with an evidence
+strip (758/758 accounted, validation and odds figures), a Top-10 chart, the
+four-lane accounting, the model panel with the held-out table, the full
+filterable board (category / chain / tier / farm verdict, eight sorts), and a
+per-protocol detail drawer with the regression breakdown, odds, farm economics
+and the step-by-step plan. Detail and filtered views:
+`screenshots/2-detail.png`, `screenshots/3-filtered.png`.
 
-## Run
+## Run it
 
 ```
-mkdir -p out
-MAKEFUN_OUTPUT_DIR=out node main.ts --input <path-to-snapshot.json>
+mkdir -p out && MAKEFUN_OUTPUT_DIR=out node main.ts --input <snapshot.json>
 ```
 
-Writes `board.json` (226 rows), `data.js`, `dashboard/` and `dossier.json` to the
-output directory. The dashboard is static and offline: open `dashboard/index.html`.
-
-## The value model (radar-2)
-
-`implied = TVL x peer multiple x momentum x readiness` — a comparable-launches
-model, not a flat TVL multiple. Every input comes from the snapshot itself.
-
-1. **Peer multiple (anchor).** For each category, the median `mcap / TVL` of
-   launched (token-bearing, non-CEX) protocols in the same snapshot, shrunk
-   toward the global median (0.246x) with a pseudo-count of 8 and clamped to
-   [0.03x, 1.5x], so one thin or mis-categorised peer cannot dominate.
-   No launched peers -> the global median.
-2. **Momentum.** Own 7-day TVL change clamped to [-60%, +120%], weight 0.5.
-3. **Readiness.** Age (0.6-1.0 over 3 years; unknown = 1 year) x chain breadth
-   (1 + 0.05 per extra chain, up to 5) x comp confidence (0.85-1.0 by peer count).
-
-Coverage: all 40 watchlist protocols, plus every other rankable pre-token
-protocol below the floor (186 "early" rows, tiered near-floor / emerging) —
-226 rows in total. Live-token protocols are shown separately as the comparables,
-never ranked.
-
-## Farm plans
-
-Generated per protocol from its own record: a category playbook (lending loop,
-DEX liquidity + swap volume, bridge both directions, curated-vault deposits,
-RWA mint/redeem, ...), its actual chains (a second-chain step when it has one),
-TVL-tier capital, an age-based hold window, and a half-size caution step when
-7-day TVL fell more than 10%. 6-8 steps per protocol, each with cost and time.
-
-## Dashboard
-
-Board with search, category / chain / tier filters and five sort orders; a
-per-protocol detail panel with the full model breakdown and farm plan; the model
-explained on the page with the per-category peer table; hash routes
-(`#p=<slug>`, `#cat=<category>`, `#chain=<chain>`, `#tier=<tier>`) for deep links.
-
-## Layout
-
-- `main.ts` — entry point (reads snapshot, writes board/data/dashboard/dossier)
-- `lib/model.ts` — the model, peer statistics, farm-plan generator, gate checks
-- `vendor/makefun-board.ts` — the kit's dossier library, byte for byte
-- `dashboard/` — static page (no network, no external resources)
-- `screenshots/` — board, detail view, filtered view of the built dashboard
-
-License: MIT (see `LICENSE`).
+Node 22+, standard library only, deterministic: two runs write identical bytes.
+Outputs `board.json` (198 rows), `data.js`, `dashboard/`, `screenshots/` and
+`dossier.json` to the output directory.
