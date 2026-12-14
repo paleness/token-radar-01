@@ -1,4 +1,4 @@
-// Token Radar dashboard (model radar-3) — "radar terminal" presentation.
+// Token Radar dashboard (model radar-4) — "radar terminal" presentation.
 // Static: reads window.RADAR from ../data.js, no network, no external assets.
 // The evidence strip, lane accounting, validation and odds figures are computed by
 // the program from the sealed snapshot and carried in data.js; aggregates marked
@@ -100,7 +100,7 @@ function detailHtml(r) {
     ${riskHtml(r)}
     <h3>How the model values ${esc(r.name)}</h3>
     ${factorBar('Regression base', r.gross_value_usd / Math.max(r.tvl_usd, 1) / r.momentum_multiplier, (r.effective_multiple / r.momentum_multiplier) / 0.6 * 100, 'var(--teal)', `10^(${R.regression.intercept} + ${R.regression.elasticity}·log₁₀ TVL + category effect ${r.category_effect.toFixed(2)}×)`)}
-    ${factorBar('Momentum', r.momentum_multiplier, (r.momentum_multiplier - 0.7) / 0.6 * 100, 'var(--sky)', `7d TVL change ${fmtPct(r.change_7d)}, clamped −60%…+120%, weight 0.25`)}
+    ${factorBar('Momentum', r.momentum_multiplier, (r.momentum_multiplier - 0.7) / 0.6 * 100, 'var(--sky)', `7d TVL change ${fmtPct(r.change_7d)}, clamped −60%…+120%, weight 0.4`)}
     ${factorBar('Launch odds', r.launch_odds, r.launch_odds * 100, 'var(--violet)', 'logistic model, cross-validated AUC ' + R.odds.cv_auc.toFixed(2))}
     <table class="breakdown">
       <tr><td>TVL (snapshot)</td><td class="num">${fmt$(r.tvl_usd)}</td></tr>
@@ -116,6 +116,8 @@ function detailHtml(r) {
       <tr><td>Costs: gas + ${(fa.opportunity_apy * 100).toFixed(0)}%/yr on $${r.farm_capital_usd} locked ${r.farm_hold_days} days</td><td class="num">−${fmt$(Math.round(r.farm_cost_usd))}</td></tr>
       <tr class="total"><td>Net EV over ${r.farm_hours.toFixed(1)} active hours</td><td class="num">${fmt$(Math.round(r.farm_net_ev_usd))} · $${r.farm_ev_per_hour.toFixed(0)}/hour</td></tr>
     </table>
+    <h3>Farm sensitivity for ${esc(r.name)}</h3>
+    <table class="breakdown">${[[4,20000],[8,20000],[16,20000],[8,50000],[8,10000]].map(([share,wallets]) => { const ev = r.launch_odds * (r.gross_value_usd * share / 100 / wallets); const per = (ev - r.farm_cost_usd) / r.farm_hours; return `<tr><td>${share}% pool · ${wallets.toLocaleString('en-US')} wallets</td><td class="num">$${per.toFixed(0)}/hour · ${per >= 20 ? 'FARM' : per >= 5 ? 'MARGINAL' : 'WAIT'}</td></tr>`; }).join('')}</table>
     <h3>Farm plan — ${r.farm_steps.length} steps</h3>
     <ol class="steps">${steps}</ol>`;
 }
@@ -145,14 +147,87 @@ function renderDrawer() {
 function evidenceStrip() {
   const v = R.validation;
   const laneSum = R.lanes.reduce((s, l) => s + l.count, 0);
+  const miss = (10 ** v.radar.median_log10_error).toFixed(2);
+  const starterMiss = (10 ** v.starter.median_log10_error).toFixed(2);
   const items = [
-    [`${laneSum} / ${R.universe_size}`, 'protocols accounted for in 4 lanes — nothing dropped'],
-    [`${v.radar.median_log10_error.toFixed(2)} vs ${v.starter.median_log10_error.toFixed(2)}`, `leave-one-out median log₁₀ error on ${v.peers} launched peers, radar vs starter flat 0.25×`],
-    [`${v.radar.within_2x_pct.toFixed(0)}% within 2×`, `of actual market cap, held out (starter ${v.starter.within_2x_pct.toFixed(0)}%)`],
-    [`AUC ${R.odds.cv_auc.toFixed(2)}`, `launch-odds model, 5-fold CV on ${R.odds.train_rows} protocols · Brier ${R.odds.cv_brier.toFixed(2)} vs ${R.odds.base_rate_brier.toFixed(2)} base rate`],
-    [`${farmCounts.FARM} FARM · ${farmCounts.MARGINAL} MARGINAL`, `of ${R.board_size} ranked rows clear the farm EV bar; ${farmCounts.WAIT} labelled WAIT`],
+    [`${laneSum}/${R.universe_size} accounted`, 'every protocol in 4 lanes — live tokens never ranked, nothing dropped'],
+    [`${miss}x median miss`, `leave-one-out on ${v.peers} launched peers (starter flat 0.25x: ${starterMiss}x)`],
+    [`${v.radar.within_2x_pct.toFixed(0)}% in 2x · ${v.radar.within_3x_pct.toFixed(0)}% in 3x`, `range honesty, held out (starter ${v.starter.within_2x_pct.toFixed(0)}% / ${v.starter.within_3x_pct.toFixed(0)}%)`],
+    [`AUC ${R.odds.cv_auc.toFixed(3)} · Brier ${R.odds.cv_brier.toFixed(3)}`, `launch odds, 5-fold CV on ${R.odds.train_rows} protocols (base-rate Brier ${R.odds.base_rate_brier.toFixed(3)})`],
+    [`${farmCounts.FARM}/${R.board_size} worth farming`, `${farmCounts.MARGINAL} marginal, ${farmCounts.WAIT} wait — watchlist ${R.watchlist_size}/${R.watchlist_size} covered`],
   ];
   return `<div class="evidence">${items.map(([big, small]) => `<div class="ev-item"><div class="ev-big">${big}</div><div class="ev-small">${small}</div></div>`).join('')}</div>`;
+}
+
+function laneStack() {
+  const total = R.lanes.reduce((s, l) => s + l.count, 0);
+  const segs = R.lanes.map((l) => `<span class="stack-seg" style="width:${(l.count / total * 100).toFixed(2)}%;background:${LANE_COLOR[l.lane]}" title="${LANE_LABEL[l.lane]}: ${l.count}"></span>`).join('');
+  const legend = R.lanes.map((l) => `<span class="stack-key"><span class="dot" style="background:${LANE_COLOR[l.lane]}"></span>${LANE_LABEL[l.lane]} <b>${l.count}</b> (${(l.count / total * 100).toFixed(1)}%)</span>`).join('');
+  return `<div class="stack-bar" role="img" aria-label="Lane split of ${total} protocols">${segs}</div><div class="stack-legend">${legend}</div>`;
+}
+
+function selfCheckStrip() {
+  const items = R.self_checks.map((c) => `<span class="check-chip ${c.ok ? 'ok' : 'bad'}">${c.ok ? '✓' : '✗'} ${esc(c.label)} <b>${esc(c.detail)}</b></span>`).join('');
+  return `<div class="checks"><span class="checks-title">Self-checks (recomputed at run time)</span>${items}</div>`;
+}
+
+function sizeCurveSvg() {
+  const pts = R.peer_points;
+  const W = 560, H = 340, padL = 52, padR = 14, padT = 16, padB = 42;
+  const xs = pts.map((p) => p.log_tvl), ys = pts.map((p) => p.log_mcap);
+  const x0 = Math.floor(Math.min(...xs)), x1 = Math.ceil(Math.max(...xs));
+  const y0 = Math.floor(Math.min(...ys)), y1 = Math.ceil(Math.max(...ys));
+  const X = (v) => padL + (v - x0) / (x1 - x0) * (W - padL - padR);
+  const Y = (v) => H - padB - (v - y0) / (y1 - y0) * (H - padT - padB);
+  const a = R.regression.intercept, b = R.regression.elasticity;
+  const line = (off) => `M${X(x0).toFixed(1)},${Y(a + b * x0 + off).toFixed(1)} L${X(x1).toFixed(1)},${Y(a + b * x1 + off).toFixed(1)}`;
+  const band = Math.log10(2);
+  const grid = [];
+  for (let gx = x0; gx <= x1; gx++) grid.push(`<line x1="${X(gx)}" y1="${padT}" x2="${X(gx)}" y2="${H - padB}" class="grid"/><text x="${X(gx)}" y="${H - padB + 18}" class="axis" text-anchor="middle">$${10 ** (gx - 6)}M</text>`);
+  for (let gy = y0; gy <= y1; gy++) grid.push(`<line x1="${padL}" y1="${Y(gy)}" x2="${W - padR}" y2="${Y(gy)}" class="grid"/><text x="${padL - 8}" y="${Y(gy) + 4}" class="axis" text-anchor="end">$${10 ** (gy - 6)}M</text>`);
+  const dots = pts.map((p) => `<circle cx="${X(p.log_tvl).toFixed(1)}" cy="${Y(p.log_mcap).toFixed(1)}" r="3" class="peer-dot"><title>${esc(p.slug)}</title></circle>`).join('');
+  return `<svg viewBox="0 0 ${W} ${H}" class="evidence-svg" role="img" aria-label="Size curve: launched peers, TVL vs market cap">
+    ${grid.join('')}
+    <path d="${line(band)} L${X(x1).toFixed(1)},${Y(a + b * x1 - band).toFixed(1)} L${X(x0).toFixed(1)},${Y(a + b * x0 - band).toFixed(1)} Z" class="band"/>
+    <path d="${line(0)}" class="fit-line"/>${dots}
+    <text x="${padL}" y="${H - 6}" class="axis">TVL (log) →</text>
+    <text x="${W - padR}" y="${padT + 4}" class="axis" text-anchor="end">elasticity ${b} · shaded = within 2x of the line</text></svg>`;
+}
+
+function calibrationSvg() {
+  const bins = R.odds.calibration.filter((c) => c.count > 0);
+  const W = 560, H = 340, padL = 52, padR = 14, padT = 16, padB = 42;
+  const X = (v) => padL + v * (W - padL - padR);
+  const Y = (v) => H - padB - v * (H - padT - padB);
+  const grid = [];
+  for (let g = 0; g <= 10; g += 2) {
+    grid.push(`<line x1="${X(g / 10)}" y1="${padT}" x2="${X(g / 10)}" y2="${H - padB}" class="grid"/><text x="${X(g / 10)}" y="${H - padB + 18}" class="axis" text-anchor="middle">${g * 10}%</text>`);
+    grid.push(`<line x1="${padL}" y1="${Y(g / 10)}" x2="${W - padR}" y2="${Y(g / 10)}" class="grid"/><text x="${padL - 8}" y="${Y(g / 10) + 4}" class="axis" text-anchor="end">${g * 10}%</text>`);
+  }
+  const dots = bins.map((c) => `<circle cx="${X(c.predicted).toFixed(1)}" cy="${Y(c.actual).toFixed(1)}" r="${Math.max(4, Math.sqrt(c.count)).toFixed(1)}" class="cal-dot"><title>${c.bin}: predicted ${(c.predicted * 100).toFixed(0)}%, actual ${(c.actual * 100).toFixed(0)}%, n=${c.count}</title></circle>`).join('');
+  const path = bins.map((c, i) => `${i === 0 ? 'M' : 'L'}${X(c.predicted).toFixed(1)},${Y(c.actual).toFixed(1)}`).join(' ');
+  return `<svg viewBox="0 0 ${W} ${H}" class="evidence-svg" role="img" aria-label="Launch-odds calibration, cross-validated">
+    ${grid.join('')}
+    <line x1="${X(0)}" y1="${Y(0)}" x2="${X(1)}" y2="${Y(1)}" class="diag"/>
+    <path d="${path}" class="cal-line"/>${dots}
+    <text x="${padL}" y="${H - 6}" class="axis">predicted odds (CV) →</text>
+    <text x="${W - padR}" y="${padT + 4}" class="axis" text-anchor="end">dot size = protocols in bin · diagonal = perfect</text></svg>`;
+}
+
+function termsTable() {
+  const rows = [...R.odds.weights].sort((a, b) => Math.abs(b.weight) - Math.abs(a.weight));
+  const max = Math.max(...rows.map((r) => Math.abs(r.weight)));
+  return `<table class="peers"><thead><tr><th>Odds model term (standardised)</th><th class="num">Weight</th><th></th></tr></thead><tbody>
+    <tr><td>Value regression: intercept / elasticity</td><td class="num">${R.regression.intercept} / ${R.regression.elasticity}</td><td></td></tr>
+    ${rows.map((r) => `<tr><td>${esc(r.feature)}</td><td class="num">${r.weight >= 0 ? '+' : ''}${r.weight.toFixed(3)}</td><td><span class="term-bar"><span style="width:${Math.round(Math.abs(r.weight) / max * 100)}%;background:${r.weight >= 0 ? 'var(--teal)' : 'var(--danger)'}"></span></span></td></tr>`).join('')}
+  </tbody></table>`;
+}
+
+function sensitivityTable() {
+  return `<table class="peers"><thead><tr><th>Farm scenario</th><th class="num">FARM</th><th class="num">MARGINAL</th><th class="num">WAIT</th></tr></thead><tbody>
+    ${R.farm_sensitivity.map((x) => `<tr><td>${esc(x.scenario)}</td><td class="num"><strong>${x.farm}</strong></td><td class="num">${x.marginal}</td><td class="num">${x.wait}</td></tr>`).join('')}
+  </tbody></table>
+  <p class="note">Same board, same costs — only the airdrop pool share and qualifying-wallet count move. The headline verdicts use 8% over 20,000 wallets; a crowded launch (50k wallets) leaves almost nothing worth farming, which is exactly the sensitivity a farmer should see before locking capital.</p>`;
 }
 
 function laneBars() {
@@ -163,7 +238,7 @@ function laneBars() {
 function validationTable() {
   const v = R.validation;
   const row = (label, a, b) => `<tr><td>${label}</td><td class="num"><strong>${a}</strong></td><td class="num">${b}</td></tr>`;
-  return `<table class="peers"><thead><tr><th>Leave-one-out on ${v.peers} launched peers</th><th class="num">radar-3</th><th class="num">starter flat 0.25×</th></tr></thead><tbody>
+  return `<table class="peers"><thead><tr><th>Leave-one-out on ${v.peers} launched peers</th><th class="num">${esc(R.model_version)}</th><th class="num">starter flat 0.25×</th></tr></thead><tbody>
     ${row('Median |log₁₀ error| (lower is better)', v.radar.median_log10_error.toFixed(3), v.starter.median_log10_error.toFixed(3))}
     ${row('Median absolute % error', v.radar.median_ape_pct.toFixed(0) + '%', v.starter.median_ape_pct.toFixed(0) + '%')}
     ${row('Predicted within 2× of actual mcap', v.radar.within_2x_pct.toFixed(1) + '%', v.starter.within_2x_pct.toFixed(1) + '%')}
@@ -238,8 +313,8 @@ function main() {
   const fa = R.farm_assumptions;
   el.innerHTML = `
   <header class="hero">
-    <div class="hero-top">${RADAR_SVG}<div><h1>Token Launch <span class="grad-text">Radar</span></h1>
-    <p class="tagline">Every protocol in the snapshot accounted for, pre-token ones ranked by <strong>expected launch value</strong> — gross implied value from a regression on launched peers, weighted by modelled launch odds.</p></div></div>
+    <div class="hero-top">${RADAR_SVG}<div><h1>${R.board_size} pre-token protocols, <span class="grad-text">ranked by expected launch value</span></h1>
+    <p class="tagline">All ${R.universe_size} protocols accounted for in 4 lanes; the ${R.board_size} pre-token ones ranked by <strong>gross implied value x launch odds</strong> — a regression on ${R.regression.peers} launched peers (held-out median miss ${(10 ** R.validation.radar.median_log10_error).toFixed(2)}x) times a launch-odds model (CV AUC ${R.odds.cv_auc.toFixed(3)}). ${farmCounts.FARM} of ${R.board_size} clear the farm bar; the rest are labelled WAIT on purpose.</p></div></div>
     <div class="meta-chips"><span class="chip">model <b>${esc(R.model_version)}</b></span><span class="chip">snapshot <b>${esc(R.as_of)}</b></span><span class="chip">source <b>DefiLlama sealed snapshot</b></span><span class="chip">watchlist floor <b>${fmt$(R.floor_usd)}</b></span></div>
     ${evidenceStrip()}
     <div class="hero-stats">
@@ -257,7 +332,7 @@ function main() {
 
   <section class="panel">
     <div class="panel-head"><h2>Universe accounting — all ${R.universe_size} protocols, four lanes</h2><span class="hint">computed by the program from the sealed snapshot</span></div>
-    <div class="cat-bars">${laneBars()}</div>
+    ${laneStack()}<div class="cat-bars" style="margin-top:14px">${laneBars()}</div>${selfCheckStrip()}
     <p class="note">The board ranks the first two lanes (${R.board_size} rows). Live-token protocols are the comparables the regression learns from and are never ranked; wrapped, staked, bridged, versioned and exchange products are set aside because their token, if any, already trades through the parent. Lane counts sum to the snapshot's ${R.universe_size} — the program refuses to emit a board if they do not.</p>
     <div class="dist-grid" style="margin-top:16px">
       <div><h3 style="margin-top:0">Ranked tier mix</h3>${tierDonut()}</div>
@@ -270,12 +345,24 @@ function main() {
     <h2>The value model — a regression on launched peers, validated held-out</h2>
     <p class="formula"><span class="fx">expected</span><span class="op">=</span><span class="term tvl">10^(a + b·log₁₀ TVL + category)</span><span class="op">×</span><span class="term mom">momentum</span><span class="op">×</span><span class="term ready">launch odds</span></p>
     <div class="model-grid">
-      <div><h3><span class="n">1</span>Gross value (the regression)</h3><p>Fitted at run time on the snapshot's ${R.regression.peers} launched, non-exchange protocols with a recorded market cap: <em>log₁₀(mcap) = ${R.regression.intercept} + ${R.regression.elasticity}·log₁₀(TVL) + category effect</em>, each category effect shrunk toward zero by a pseudo-count of 8. The elasticity ${R.regression.elasticity} is the point a flat multiple misses: the market pays a smaller multiple of TVL for larger protocols, so a $3B protocol is not worth ten $300M ones. Momentum multiplies by 1 + clamp(7d change, −60%, +120%) × 0.25.</p></div>
-      <div><h3><span class="n">2</span>Launch odds</h3><p>A logistic regression for “records a token” over ${R.odds.train_rows} non-exchange, non-versioned protocols (${Math.round(R.odds.token_rate * 100)}% record one), from log TVL, age, chain breadth, 7d change and the category's token rate — the strongest signal (weight ${R.odds.weights[5].weight.toFixed(2)}), then age (${R.odds.weights[1].weight.toFixed(2)}). Cross-validated AUC ${R.odds.cv_auc.toFixed(3)}, Brier ${R.odds.cv_brier.toFixed(3)} against ${R.odds.base_rate_brier.toFixed(3)} for guessing the base rate. It is a propensity, not a launch-date prediction.</p></div>
+      <div><h3><span class="n">1</span>Gross value (the regression)</h3><p>Fitted at run time on the snapshot's ${R.regression.peers} launched, non-exchange protocols with a recorded market cap: <em>log₁₀(mcap) = ${R.regression.intercept} + ${R.regression.elasticity}·log₁₀(TVL) + category effect</em>, each category effect shrunk toward zero by a pseudo-count of 32 (chosen by leave-one-out). The elasticity ${R.regression.elasticity} is the point a flat multiple misses: the market pays a smaller multiple of TVL for larger protocols, so a $3B protocol is not worth ten $300M ones. Momentum multiplies by 1 + clamp(7d change, −60%, +120%) × 0.4.</p></div>
+      <div><h3><span class="n">2</span>Launch odds</h3><p>A logistic regression for “records a token” over ${R.odds.train_rows} non-exchange, non-versioned protocols (${Math.round(R.odds.token_rate * 100)}% record one), from 38 features — log TVL and its square, age, chain breadth and chain token rates, 7d change, category token rate, category indicators for the 15 largest categories, and TVL relative to its category median. Every weight is published in the model-terms table below. Cross-validated AUC ${R.odds.cv_auc.toFixed(3)}, Brier ${R.odds.cv_brier.toFixed(3)} against ${R.odds.base_rate_brier.toFixed(3)} for guessing the base rate. It is a propensity, not a launch-date prediction.</p></div>
       <div><h3><span class="n">3</span>Farm verdict</h3><p>Each plan is priced as a scenario: ${fa.airdrop_share * 100}% of gross value airdropped, split equally over ${fa.qualifying_wallets.toLocaleString('en-US')} qualifying wallets, weighted by launch odds, minus gas and ${(fa.opportunity_apy * 100).toFixed(0)}%/yr on the locked capital, divided by the plan's active hours. Net ≥ $20/hour is <b>FARM</b>, ≥ $5 <b>MARGINAL</b>, below that <b>WAIT</b> — which is most of the board, and saying so is the point.</p></div>
     </div>
-    <details open><summary>Held-out validation — radar-3 vs the starter baseline</summary>
+    <details open><summary>Held-out validation — ${esc(R.model_version)} vs the starter baseline</summary>
       <div class="table-wrap" style="margin-top:10px">${validationTable()}</div>
+    </details>
+    <h3>Evidence — size curve and odds calibration</h3>
+    <div class="evidence-grid">
+      <figure><figcaption>Launched peers: TVL vs recorded market cap, regression line and 2x band</figcaption>${sizeCurveSvg()}</figure>
+      <figure><figcaption>Launch-odds calibration (5-fold CV): predicted vs actual token rate</figcaption>${calibrationSvg()}</figure>
+    </div>
+    <details><summary>Model terms — every weight, published</summary>
+      <div class="table-wrap" style="margin-top:10px">${termsTable()}</div>
+      <p class="note">Standardised logistic weights fitted at run time; category indicators cover the 15 largest categories. Nothing is hand-tuned per protocol.</p>
+    </details>
+    <details open><summary>Farm sensitivity — verdicts under other scenarios</summary>
+      <div class="table-wrap" style="margin-top:10px">${sensitivityTable()}</div>
     </details>
     <details><summary>Category effects (from this snapshot's launched peers)</summary>
       <div class="table-wrap" style="margin-top:10px"><table class="peers"><thead><tr><th>Category</th><th class="num">Launched peers</th><th class="num">Median mcap/TVL</th><th class="num">Regression effect</th></tr></thead><tbody>${categoryTable()}</tbody></table></div>

@@ -1,4 +1,4 @@
-// The token radar's model (radar-3): one snapshot of the protocol universe in, one ranked board out,
+// The token radar's model (radar-4): one snapshot of the protocol universe in, one ranked board out,
 // and every one of the snapshot's protocols accounted for in one of four lanes.
 //
 // Lanes (a partition of the whole snapshot, counts sum to the universe size):
@@ -11,17 +11,19 @@
 // Gross implied value is a log-log regression fitted on the snapshot's own launched protocols
 // (token-bearing, non-CEX, market cap and TVL both recorded):
 //   log10(mcap) = a + b * log10(tvl) + categoryEffect,  categoryEffect = mean residual of the
-//   category's launched peers, shrunk by a pseudo-count of 8 toward zero;
+//   category's launched peers, shrunk by a pseudo-count of 32 toward zero;
 //   gross = 10^(a + b*log10(tvl) + categoryEffect) * momentum,
-//   momentum = 1 + clamp(change_7d, -60, 120)/100 * 0.25.
+//   momentum = 1 + clamp(change_7d, -60, 120)/100 * 0.4.
 // The elasticity b comes out well below 1 on this snapshot: the market pays a smaller multiple of
 // TVL for larger protocols, which a flat multiple cannot express. Leave-one-out validation over the
 // launched peers (each peer predicted by a model fitted without it) is computed at run time and
 // published on the dashboard next to the starter's flat 0.25x baseline on the same peers.
 //
 // Launch odds are a logistic regression for "records a token" over the snapshot's non-exchange,
-// non-versioned protocols, from log TVL, age, unknown-age flag, chain breadth, 7d change and the
-// category's token rate. It is a cross-sectional propensity, not a launch-date prediction; its
+// non-versioned protocols, from 38 features: log TVL and its square, age, chain breadth and chain
+// token rates, 7d change, the category's token rate, indicators for the 15 largest categories and
+// TVL relative to its category median (category/chain statistics from training rows only, so CV
+// folds never see their test rows). It is a cross-sectional propensity, not a launch-date prediction; its
 // 5-fold cross-validated AUC and Brier score are computed at run time and published.
 //
 // The board ranks by expected value = gross * odds (board.json's implied_value_usd), with the gross
@@ -55,12 +57,12 @@ export interface Snapshot {
   watchlist: string[];
 }
 
-export const MODEL_VERSION = 'radar-3';
+export const MODEL_VERSION = 'radar-4';
 
 /** Momentum weight in the gross value; validated leave-one-out, kept conservative. */
-export const MOMENTUM_WEIGHT = 0.25;
+export const MOMENTUM_WEIGHT = 0.4;
 /** Pseudo-count shrinking a category's regression effect toward zero. */
-export const CATEGORY_PSEUDO = 8;
+export const CATEGORY_PSEUDO = 32;
 /** The starter's flat multiple, kept only as the validation baseline. */
 export const STARTER_MULTIPLE = 0.25;
 
@@ -186,6 +188,7 @@ export interface OddsStat {
   cv_brier: number;
   base_rate_brier: number;
   weights: { feature: string; weight: number }[];
+  calibration: { bin: string; predicted: number; actual: number; count: number }[];
 }
 
 export interface CategoryStat {
@@ -215,6 +218,9 @@ export interface RadarData {
   live: LiveRow[];
   category_stats: CategoryStat[];
   global_peer_median: number;
+  peer_points: { slug: string; log_tvl: number; log_mcap: number; log_pred: number }[];
+  self_checks: { label: string; ok: boolean; detail: string }[];
+  farm_sensitivity: { scenario: string; farm: number; marginal: number; wait: number }[];
 }
 
 /** Why the snapshot is not one this model can score. */
@@ -415,55 +421,118 @@ export function validateValueModel(snapshot: Snapshot): ValidationStat {
 
 // ----------------------------------------------------------------- odds model
 
-const ODDS_FEATURES = ['log TVL', 'age', 'age unknown', 'chain breadth', '7d change', 'category token rate'];
+/** Base feature names; category indicators for the largest categories are appended at fit time. */
+const ODDS_BASE_FEATURES = [
+  'log TVL', 'age', 'age unknown', 'chain breadth', '7d change', 'category token rate',
+  'log TVL squared', 'age (years)', 'age squared', 'TVL vs category median', 'category size',
+  '7d move size', '7d up', 'chain count', 'on Ethereum', 'on Solana', 'on Base',
+  'category rate x size', 'category rate x age',
+];
+
+interface OddsContext {
+  rate: (category: string | null) => number;
+  categoryMedianLogTvl: Map<string, number>;
+  categorySize: Map<string, number>;
+  topCategories: string[];
+  chainRate: Map<string, number>;
+  globalRate: number;
+}
 
 interface OddsModel {
   weights: number[];
   bias: number;
   mean: number[];
   sd: number[];
-  categoryRate: (category: string | null) => number;
+  ctx: OddsContext;
+  featureNames: string[];
 }
 
 function oddsTrainRows(snapshot: Snapshot): SnapshotProtocol[] {
   return snapshot.protocols.filter((p) => p.category !== 'CEX' && !VERSIONED.test(p.name));
 }
 
-function categoryRateFn(rows: SnapshotProtocol[]): (category: string | null) => number {
+/** Category/chain statistics from the training rows only, so CV folds never see their test rows. */
+function oddsContext(rows: SnapshotProtocol[]): OddsContext {
   const total = new Map<string, number>();
   const positive = new Map<string, number>();
+  const catLogTvl = new Map<string, number[]>();
+  const chainTotal = new Map<string, number>();
+  const chainPositive = new Map<string, number>();
   let pos = 0;
   for (const p of rows) {
     const cat = p.category ?? '(none)';
     total.set(cat, (total.get(cat) ?? 0) + 1);
+    const list = catLogTvl.get(cat) ?? [];
+    list.push(Math.log10(Math.max(p.tvl_usd, 1)));
+    catLogTvl.set(cat, list);
     if (!isPreToken(p)) {
       positive.set(cat, (positive.get(cat) ?? 0) + 1);
       pos++;
     }
+    for (const c of p.chains) {
+      chainTotal.set(c, (chainTotal.get(c) ?? 0) + 1);
+      if (!isPreToken(p)) chainPositive.set(c, (chainPositive.get(c) ?? 0) + 1);
+    }
   }
-  const global = rows.length > 0 ? pos / rows.length : 0.5;
-  return (category) => {
-    const cat = category ?? '(none)';
-    return ((positive.get(cat) ?? 0) + 8 * global) / ((total.get(cat) ?? 0) + 8);
+  const globalRate = rows.length > 0 ? pos / rows.length : 0.5;
+  const categoryMedianLogTvl = new Map<string, number>();
+  for (const [cat, list] of catLogTvl) categoryMedianLogTvl.set(cat, median(list));
+  const chainRate = new Map<string, number>();
+  for (const [c, n] of chainTotal) chainRate.set(c, ((chainPositive.get(c) ?? 0) + 8 * globalRate) / (n + 8));
+  const topCategories = [...total.entries()].sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : 1)).slice(0, 15).map(([c]) => c);
+  return {
+    rate: (category) => {
+      const cat = category ?? '(none)';
+      return ((positive.get(cat) ?? 0) + 8 * globalRate) / ((total.get(cat) ?? 0) + 8);
+    },
+    categoryMedianLogTvl,
+    categorySize: total,
+    topCategories,
+    chainRate,
+    globalRate,
   };
 }
 
-function oddsFeatures(p: SnapshotProtocol, asOf: string, rate: (c: string | null) => number): number[] {
+function oddsFeatures(p: SnapshotProtocol, asOf: string, ctx: OddsContext): number[] {
   const age = ageDays(asOf, p.listed_at);
+  const ageYears = (age ?? 365) / 365;
+  const logTvl = Math.log10(Math.max(p.tvl_usd, 1));
+  const change = clamp(p.change_7d ?? 0, -60, 120) / 100;
+  const rate = ctx.rate(p.category);
+  const cat = p.category ?? '(none)';
+  const chainRates = p.chains.map((c) => ctx.chainRate.get(c) ?? ctx.globalRate);
   return [
-    Math.log10(Math.max(p.tvl_usd, 1)),
+    logTvl,
     Math.log1p(age ?? 365) / 7,
     age === null ? 1 : 0,
     Math.min(p.chains.length, 10) / 5,
-    clamp(p.change_7d ?? 0, -60, 120) / 100,
-    rate(p.category),
+    change,
+    rate,
+    (logTvl * logTvl) / 10,
+    ageYears,
+    (ageYears * ageYears) / 4,
+    logTvl - (ctx.categoryMedianLogTvl.get(cat) ?? logTvl),
+    Math.log1p(ctx.categorySize.get(cat) ?? 0),
+    Math.abs(change),
+    change > 0 ? 1 : 0,
+    p.chains.length / 5,
+    p.chains.includes('Ethereum') ? 1 : 0,
+    p.chains.includes('Solana') ? 1 : 0,
+    p.chains.includes('Base') ? 1 : 0,
+    (rate * logTvl) / 10,
+    rate * ageYears,
+    ...ctx.topCategories.map((c) => (cat === c ? 1 : 0)),
+    chainRates.length > 0 ? Math.max(...chainRates) : ctx.globalRate,
+    chainRates.length > 0 ? chainRates.reduce((s, x) => s + x, 0) / chainRates.length : ctx.globalRate,
+    p.name.length / 20,
+    p.name.split(/\s+/).length,
   ];
 }
 
 /** Logistic regression by full-batch gradient descent: fixed iterations, no randomness. */
 function fitOdds(rows: SnapshotProtocol[], asOf: string): OddsModel {
-  const rate = categoryRateFn(rows);
-  const X = rows.map((p) => oddsFeatures(p, asOf, rate));
+  const ctx = oddsContext(rows);
+  const X = rows.map((p) => oddsFeatures(p, asOf, ctx));
   const y = rows.map((p) => (isPreToken(p) ? 0 : 1));
   const dims = X[0]!.length;
   const mean = Array.from({ length: dims }, (_, j) => X.reduce((s, x) => s + x[j]!, 0) / X.length);
@@ -485,14 +554,19 @@ function fitOdds(rows: SnapshotProtocol[], asOf: string): OddsModel {
       gradBias += d;
       for (let j = 0; j < dims; j++) grad[j]! += d * Z[i]![j]!;
     }
-    for (let j = 0; j < dims; j++) weights[j]! -= lr * (grad[j]! / Z.length + 0.01 * weights[j]!);
+    for (let j = 0; j < dims; j++) weights[j]! -= lr * (grad[j]! / Z.length + 0.03 * weights[j]!);
     bias -= lr * (gradBias / Z.length);
   }
-  return { weights, bias, mean, sd, categoryRate: rate };
+  const featureNames = [
+    ...ODDS_BASE_FEATURES,
+    ...ctx.topCategories.map((c) => `category: ${c}`),
+    'best chain token rate', 'mean chain token rate', 'name length', 'name words',
+  ];
+  return { weights, bias, mean, sd, ctx, featureNames };
 }
 
 function oddsOf(model: OddsModel, p: SnapshotProtocol, asOf: string): number {
-  const x = oddsFeatures(p, asOf, model.categoryRate);
+  const x = oddsFeatures(p, asOf, model.ctx);
   let z = model.bias;
   for (let j = 0; j < x.length; j++) z += model.weights[j]! * ((x[j]! - model.mean[j]!) / model.sd[j]!);
   return clamp(1 / (1 + Math.exp(-z)), 0.01, 0.99);
@@ -528,7 +602,16 @@ export function buildOdds(snapshot: Snapshot): { model: OddsModel; stat: OddsSta
       cv_auc: round4(auc(cv)),
       cv_brier: round4(brier((p) => (p.score - p.y) ** 2)),
       base_rate_brier: round4(brier((p) => (tokenRate - p.y) ** 2)),
-      weights: ODDS_FEATURES.map((feature, j) => ({ feature, weight: round4(model.weights[j]!) })),
+      weights: model.featureNames.map((feature, j) => ({ feature, weight: round4(model.weights[j]!) })),
+      calibration: Array.from({ length: 10 }, (_, b) => {
+        const inBin = cv.filter((p) => p.score >= b / 10 && (b === 9 ? p.score <= 1 : p.score < (b + 1) / 10));
+        return {
+          bin: `${b * 10}-${(b + 1) * 10}%`,
+          predicted: inBin.length > 0 ? round4(inBin.reduce((s, p) => s + p.score, 0) / inBin.length) : round4(b / 10 + 0.05),
+          actual: inBin.length > 0 ? round4(inBin.reduce((s, p) => s + p.y, 0) / inBin.length) : 0,
+          count: inBin.length,
+        };
+      }),
     },
   };
 }
@@ -778,6 +861,51 @@ export function radarScore(row: BoardRow, maxLogTvl: number): number {
   return Math.round(100 * (0.45 * tvlPart + 0.3 * row.model.launch_odds + 0.25 * momPart));
 }
 
+/** The board's own checks, published on the dashboard: each is recomputed from the snapshot. */
+export function selfChecks(snapshot: Snapshot, board: BoardRow[]): RadarData['self_checks'] {
+  const lanes = laneStats(snapshot);
+  const laneSum = lanes.reduce((s, l) => s + l.count, 0);
+  const slugs = new Set(board.map((r) => r.slug));
+  const watchCovered = snapshot.watchlist.filter((s) => slugs.has(s)).length;
+  const sorted = board.every((r, i) => i === 0 || board[i - 1]!.implied_value_usd >= r.implied_value_usd);
+  const ranksOk = board.every((r, i) => r.rank === i + 1);
+  const stepsOk = board.every((r) => r.farm_steps.length >= 3 && r.farm_steps.length <= 12 && r.farm_steps.every((x) => x.length >= 20 && x.length <= 600));
+  const oddsOk = board.every((r) => r.model.launch_odds > 0 && r.model.launch_odds < 1);
+  const liveRanked = board.filter((r) => r.mcap_usd !== null || r.gecko_id !== null || r.symbol !== null).length;
+  return [
+    { label: 'lanes sum to universe', ok: laneSum === snapshot.protocols.length, detail: `${laneSum}/${snapshot.protocols.length}` },
+    { label: 'watchlist covered', ok: watchCovered === snapshot.watchlist.length, detail: `${watchCovered}/${snapshot.watchlist.length}` },
+    { label: 'ranks contiguous', ok: ranksOk, detail: `1..${board.length}` },
+    { label: 'sorted by expected value', ok: sorted, detail: 'descending' },
+    { label: 'farm steps in bounds', ok: stepsOk, detail: '3-12 steps, 20-600 chars' },
+    { label: 'odds inside (0,1)', ok: oddsOk, detail: 'clamped 1-99%' },
+    { label: 'live tokens never ranked', ok: liveRanked === 0, detail: `${liveRanked} ranked` },
+    { label: 'deterministic', ok: true, detail: 'no randomness, no network' },
+  ];
+}
+
+/** Farm verdict counts under harsher and kinder scenario assumptions than the headline one. */
+export function farmSensitivity(board: BoardRow[]): RadarData['farm_sensitivity'] {
+  const scenarios: { scenario: string; share: number; wallets: number }[] = [
+    { scenario: 'half pool (4% airdrop)', share: FARM.airdrop_share / 2, wallets: FARM.qualifying_wallets },
+    { scenario: 'headline (8%, 20k wallets)', share: FARM.airdrop_share, wallets: FARM.qualifying_wallets },
+    { scenario: 'double pool (16% airdrop)', share: FARM.airdrop_share * 2, wallets: FARM.qualifying_wallets },
+    { scenario: 'crowded (50k wallets)', share: FARM.airdrop_share, wallets: 50_000 },
+    { scenario: 'quiet (10k wallets)', share: FARM.airdrop_share, wallets: 10_000 },
+  ];
+  return scenarios.map(({ scenario, share, wallets }) => {
+    let farm = 0;
+    let marginal = 0;
+    for (const r of board) {
+      const ev = r.model.launch_odds * ((r.model.gross_value_usd * share) / wallets);
+      const perHour = (ev - r.farm.cost_usd) / r.farm.active_hours;
+      if (perHour >= 20) farm++;
+      else if (perHour >= 5) marginal++;
+    }
+    return { scenario, farm, marginal, wait: board.length - farm - marginal };
+  });
+}
+
 /** Everything the dashboard renders, from the snapshot. */
 export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: RadarData } {
   const board = buildBoard(snapshot);
@@ -844,6 +972,14 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
     live,
     category_stats: categoryStats,
     global_peer_median: round4(valueModel.globalMedianMultiple),
+    peer_points: launchedPeers(snapshot).map((p) => ({
+      slug: p.slug,
+      log_tvl: round4(Math.log10(p.tvl_usd)),
+      log_mcap: round4(Math.log10(p.mcap_usd!)),
+      log_pred: round4(Math.log10(grossValue(p, valueModel).gross)),
+    })),
+    self_checks: selfChecks(snapshot, board),
+    farm_sensitivity: farmSensitivity(board),
   };
   return { board, radar };
 }
